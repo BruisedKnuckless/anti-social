@@ -1,5 +1,7 @@
+import '../blocking/block_level.dart';
 import '../core/constants.dart';
-import '../models/blocker_config.dart';
+
+// Same file in the iOS and Android apps: keep the two copies identical.
 
 /// What to do with a navigation. Pure Dart so it is easy to unit test.
 sealed class NavDecision {
@@ -44,6 +46,7 @@ const List<String> kAllowedHosts = [
   'cdninstagram.com',
   'facebook.com', // "Log in with Facebook"
   'fbcdn.net',
+  'fbsbx.com',
 ];
 
 /// Schemes the web view handles itself.
@@ -69,36 +72,63 @@ String normalizePath(String path) {
   return stripped.isEmpty ? '/' : stripped;
 }
 
-final RegExp _profileReelsTab = RegExp(r'^/([^/]+)/reels$');
+final Uri inboxUri = Uri.parse(kInboxUrl);
 
-/// Path-only rules for instagram.com, shared by full loads and SPA route changes.
-NavDecision decideInstagramPath(String rawPath, BlockerConfig cfg) {
+/// `/<user>/reels` and `/<user>/tagged`: a profile's reels and tagged tabs.
+final RegExp _profileTab = RegExp(r'^/([^/]+)/(reels|tagged)$');
+
+/// First path parts that are Instagram pages, not usernames.
+const Set<String> _notUsernames = {
+  'explore', 'direct', 'accounts', 'stories', 'p', 'reel', 'reels',
+};
+
+const String kReelsBlockedReason = 'Reels are blocked';
+const String kPostsBlockedReason = 'Posts and reels are blocked';
+const String kStoriesBlockedReason = 'Stories are blocked';
+const String kExploreBlockedReason = "Explore is blocked. Here's Search";
+
+/// Path-only rules for instagram.com, shared by full loads and SPA route
+/// changes. Mirror of decide() in blocker.js.
+NavDecision decideInstagramPath(String rawPath, BlockPolicy policy) {
   final p = normalizePath(rawPath);
+  final tab = _profileTab.firstMatch(p);
+  final isProfileTab = tab != null && !_notUsernames.contains(tab.group(1));
 
-  if (cfg.blockReels) {
-    if (p == '/reels' || p.startsWith('/reels/')) {
-      return NavRedirect(homeUri, 'Reels are blocked');
-    }
-    final m = _profileReelsTab.firstMatch(p);
-    if (m != null) {
-      return NavRedirect(homeUri.replace(path: '/${m.group(1)}/'),
-          'Reels are blocked');
-    }
+  // Reels feed: removed at Focus, closed for the day when the timer ran out.
+  if (p == '/reels' || p.startsWith('/reels/')) {
+    if (policy.blockReels) return NavRedirect(homeUri, kReelsBlockedReason);
+    if (policy.reelsExpired) return const NavBlock(kReelsExpiredTitle);
   }
 
-  if (cfg.blockDmReels && (p == '/reel' || p.startsWith('/reel/'))) {
-    return const NavBlock('Reels are blocked');
+  // Single reels, e.g. sent in a DM.
+  if (p == '/reel' || p.startsWith('/reel/')) {
+    if (policy.reelsExpired) return const NavBlock(kReelsExpiredTitle);
+    if (policy.blockPosts) return const NavBlock(kPostsBlockedReason);
   }
 
-  if (cfg.blockExplore &&
+  if (policy.blockPosts && (p == '/p' || p.startsWith('/p/'))) {
+    return const NavBlock(kPostsBlockedReason);
+  }
+
+  // Profile tabs: reels tab at Focus, reels + tagged at Messages Only.
+  if (isProfileTab &&
+      (policy.lockProfiles || (policy.blockReels && tab.group(2) == 'reels'))) {
+    return NavRedirect(homeUri.replace(path: '/${tab.group(1)}/'),
+        policy.lockProfiles ? kPostsBlockedReason : kReelsBlockedReason);
+  }
+
+  if (policy.blockExplore &&
       (p == '/explore' ||
           (p.startsWith('/explore/') && !p.startsWith('/explore/search')))) {
-    return NavRedirect(searchUri, 'Explore is blocked. Here\'s Search');
+    return NavRedirect(searchUri, kExploreBlockedReason);
   }
 
-  if (cfg.blockStories && (p == '/stories' || p.startsWith('/stories/'))) {
-    return NavRedirect(homeUri, 'Stories are blocked');
+  if (policy.blockStories && (p == '/stories' || p.startsWith('/stories/'))) {
+    return NavRedirect(policy.blockFeed ? inboxUri : homeUri, kStoriesBlockedReason);
   }
+
+  // Messages Only: home opens your inbox, quietly (empty reason).
+  if (policy.blockFeed && p == '/') return NavRedirect(inboxUri, '');
 
   return const NavAllow();
 }
@@ -107,7 +137,7 @@ NavDecision decideInstagramPath(String rawPath, BlockerConfig cfg) {
 ///
 /// [isMainFrame] is false for iframes; those are only checked for scheme so
 /// Instagram's own embeds keep working.
-NavDecision decideNavigation(Uri uri, BlockerConfig cfg,
+NavDecision decideNavigation(Uri uri, BlockPolicy policy,
     {bool isMainFrame = true}) {
   final scheme = uri.scheme.toLowerCase();
 
@@ -124,12 +154,12 @@ NavDecision decideNavigation(Uri uri, BlockerConfig cfg,
     final target = Uri.tryParse(uri.queryParameters['u'] ?? '');
     if (target != null && target.hasScheme) {
       return isAllowedHost(target.host)
-          ? decideNavigation(target, cfg)
+          ? decideNavigation(target, policy)
           : NavExternal(target);
     }
   }
 
   if (!isAllowedHost(host)) return NavExternal(uri);
-  if (isInstagramHost(host)) return decideInstagramPath(uri.path, cfg);
+  if (isInstagramHost(host)) return decideInstagramPath(uri.path, policy);
   return const NavAllow();
 }

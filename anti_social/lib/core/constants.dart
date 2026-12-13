@@ -4,6 +4,7 @@ library;
 
 const String kHomeUrl = 'https://www.instagram.com/';
 const String kSearchUrl = 'https://www.instagram.com/explore/search/';
+const String kInboxUrl = 'https://www.instagram.com/direct/inbox/';
 
 /// One modern mobile Safari user agent, used on BOTH platforms.
 /// Instagram picks its layout from the UA, so the same UA means the same page.

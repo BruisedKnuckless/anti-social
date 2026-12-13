@@ -9,16 +9,19 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../blocking/block_level.dart';
+import '../blocking/blocking_settings.dart';
+import '../blocking/blocking_sheet.dart';
+import '../blocking/reel_countdown.dart';
+import '../blocking/reel_timer.dart';
+import '../blocking/reels_expired_alert.dart';
 import '../core/constants.dart';
-import '../models/blocker_config.dart';
 import '../services/script_builder.dart';
-import '../services/settings_service.dart';
 import '../ui/theme/tokens.dart';
 import '../ui/widgets/as_error_view.dart';
 import '../ui/widgets/as_skeleton.dart';
 import '../ui/widgets/as_snackbar.dart';
 import '../utils/url_rules.dart';
-import 'settings_sheet.dart';
 
 /// Network failures that get the offline screen. Everything else (e.g. the
 /// CANCELLED error WebKit reports when the URL guard cancels a load) is ignored.
@@ -44,8 +47,11 @@ class WebScreen extends StatefulWidget {
 }
 
 class _WebScreenState extends State<WebScreen> {
-  late final SettingsService _settings;
-  late BlockerConfig _config;
+  late final BlockingSettings _settings;
+  late final ReelTimer _timer;
+
+  /// What is blocked right now (level + today's reel timer).
+  late BlockPolicy _policy;
 
   InAppWebViewController? _controller;
   List<UserScript>? _initialScripts;
@@ -65,22 +71,24 @@ class _WebScreenState extends State<WebScreen> {
   @override
   void initState() {
     super.initState();
-    _settings = context.read<SettingsService>();
-    _config = _settings.config;
-    _settings.addListener(_onConfigChanged);
+    _settings = context.read<BlockingSettings>();
+    _timer = context.read<ReelTimer>();
+    _policy = _timer.policy;
+    // The timer also re-notifies on every settings change.
+    _timer.addListener(_onPolicyMaybeChanged);
     _pullToRefresh = PullToRefreshController(
       settings: PullToRefreshSettings(),
       onRefresh: _onPullToRefresh,
     );
     _armSkeletonTimeout();
-    buildUserScripts(_config).then((s) {
+    buildUserScripts(_policy).then((s) {
       if (mounted) setState(() => _initialScripts = s);
     });
   }
 
   @override
   void dispose() {
-    _settings.removeListener(_onConfigChanged);
+    _timer.removeListener(_onPolicyMaybeChanged);
     _skeletonTimeout?.cancel();
     _pullToRefresh.dispose();
     super.dispose();
@@ -118,7 +126,7 @@ class _WebScreenState extends State<WebScreen> {
     _pullToRefresh.endRefreshing();
   }
 
-  InAppWebViewSettings _webSettings(BlockerConfig cfg) => InAppWebViewSettings(
+  InAppWebViewSettings _webSettings(BlockPolicy policy) => InAppWebViewSettings(
         javaScriptEnabled: true,
         useShouldOverrideUrlLoading: true,
         allowsInlineMediaPlayback: true, // videos play inside, not fullscreen
@@ -131,22 +139,28 @@ class _WebScreenState extends State<WebScreen> {
         supportMultipleWindows: true, // route target=_blank through onCreateWindow
         javaScriptCanOpenWindowsAutomatically: true,
         algorithmicDarkeningAllowed: false, // Android: use Instagram's own dark theme
-        contentBlockers: buildContentBlockers(cfg),
+        contentBlockers: buildContentBlockers(policy),
       );
 
   // ---- Settings -> page ---------------------------------------------------
 
-  Future<void> _onConfigChanged() async {
-    final cfg = _settings.config;
-    _config = cfg;
+  /// Runs on every timer tick and settings change; acts only when the
+  /// policy actually changed (new level, reel time ran out, midnight).
+  Future<void> _onPolicyMaybeChanged() async {
+    final next = _timer.policy;
+    if (next == _policy) return;
+    _policy = next;
     final c = _controller;
     if (c == null) return;
     // 1. Update the loaded page instantly (no reload).
-    await c.evaluateJavascript(source: liveUpdateSource(cfg));
-    // 2. Make the next page load use the new config too.
+    await c.evaluateJavascript(source: liveUpdateSource(next));
+    // 2. Make the next page load use the new policy too.
     await c.removeUserScriptsByGroupName(groupName: 'antisocial');
-    await c.addUserScripts(userScripts: await buildUserScripts(cfg));
-    await c.setSettings(settings: _webSettings(cfg));
+    await c.addUserScripts(userScripts: await buildUserScripts(next));
+    await c.setSettings(settings: _webSettings(next));
+    // 3. Messages Only: leave the feed for the inbox.
+    final url = await c.getUrl();
+    if (url != null) await _act(decideNavigation(url, next));
   }
 
   // ---- Navigation helpers ---------------------------------------------------
@@ -175,6 +189,12 @@ class _WebScreenState extends State<WebScreen> {
   }
 
   void _showBlocked(String reason) {
+    if (reason.isEmpty) return; // quiet redirect (e.g. Messages Only home)
+    if (reason == kReelsExpiredTitle) {
+      HapticFeedback.mediumImpact();
+      if (mounted) showReelsExpiredAlert(context, minutes: _settings.reelMinutes);
+      return;
+    }
     final now = DateTime.now();
     if (now.difference(_lastBlockSnack) < const Duration(milliseconds: 1200)) return;
     _lastBlockSnack = now;
@@ -221,7 +241,7 @@ class _WebScreenState extends State<WebScreen> {
       InAppWebViewController c, NavigationAction action) async {
     final url = action.request.url;
     if (url == null) return NavigationActionPolicy.ALLOW;
-    final d = decideNavigation(url, _config, isMainFrame: action.isForMainFrame);
+    final d = decideNavigation(url, _policy, isMainFrame: action.isForMainFrame);
     if (d is NavAllow) return NavigationActionPolicy.ALLOW;
     await _act(d);
     return NavigationActionPolicy.CANCEL;
@@ -232,13 +252,14 @@ class _WebScreenState extends State<WebScreen> {
   void _onUpdateVisitedHistory(
       InAppWebViewController c, WebUri? url, bool? isReload) {
     if (url == null) return;
+    _timer.setPath(url.path);
     // Pulling down inside a chat loads older messages, not a refresh.
     _pullToRefresh.setEnabled(!url.path.startsWith('/direct/t/'));
-    if (decideNavigation(url, _config) is NavAllow) return;
+    if (decideNavigation(url, _policy) is NavAllow) return;
     Future.delayed(const Duration(milliseconds: 400), () async {
       final now = await c.getUrl();
       if (now == null) return;
-      final d = decideNavigation(now, _config);
+      final d = decideNavigation(now, _policy);
       if (d is NavAllow) return;
       if (d is NavBlock) {
         _showBlocked(d.reason);
@@ -259,7 +280,7 @@ class _WebScreenState extends State<WebScreen> {
       InAppWebViewController c, CreateWindowAction action) async {
     final url = action.request.url;
     if (url == null) return false;
-    final d = decideNavigation(url, _config);
+    final d = decideNavigation(url, _policy);
     if (d is NavAllow) {
       await _load(url);
     } else {
@@ -297,7 +318,7 @@ class _WebScreenState extends State<WebScreen> {
 
   // ---- UI ---------------------------------------------------------------------
 
-  void _openSettings() => SettingsSheet.show(context);
+  void _openSettings() => showBlockingSheet(context);
 
   @override
   Widget build(BuildContext context) {
@@ -322,8 +343,9 @@ class _WebScreenState extends State<WebScreen> {
             children: [
               if (scripts != null)
                 InAppWebView(
-                  initialUrlRequest: URLRequest(url: WebUri(kHomeUrl)),
-                  initialSettings: _webSettings(_config),
+                  initialUrlRequest: URLRequest(
+                      url: WebUri(_policy.blockFeed ? kInboxUrl : kHomeUrl)),
+                  initialSettings: _webSettings(_policy),
                   initialUserScripts: UnmodifiableListView(scripts),
                   pullToRefreshController: _pullToRefresh,
                   onWebViewCreated: (controller) {
@@ -337,7 +359,8 @@ class _WebScreenState extends State<WebScreen> {
                   onUpdateVisitedHistory: _onUpdateVisitedHistory,
                   onCreateWindow: _onCreateWindow,
                   onLoadStart: (_, _) => _showSkeletonNow(),
-                  onLoadStop: (_, _) {
+                  onLoadStop: (_, url) {
+                    if (url != null) _timer.setPath(url.path);
                     _endRefresh();
                     // Pages without Instagram's shell (login, errors) still
                     // drop the skeleton once loaded.
@@ -345,6 +368,13 @@ class _WebScreenState extends State<WebScreen> {
                   },
                   onReceivedError: _onReceivedError,
                 ),
+              // Reel time left, over the reels page (level 2).
+              const Positioned(
+                top: 8,
+                left: 0,
+                right: 0,
+                child: Center(child: ReelCountdown()),
+              ),
               if (_error != null)
                 Positioned.fill(
                   child: AsErrorView(

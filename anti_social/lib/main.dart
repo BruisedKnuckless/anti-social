@@ -2,19 +2,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import 'blocking/blocking_settings.dart';
+import 'blocking/reel_timer.dart';
 import 'core/constants.dart';
 import 'screens/web_screen.dart';
-import 'services/settings_service.dart';
 import 'ui/theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Edge-to-edge on both platforms; insets are handled with padding/SafeArea.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  final settings = await SettingsService.load();
+  final settings = await BlockingSettings.load();
+  final reelTimer = await ReelTimer.load(settings);
   runApp(
-    ChangeNotifierProvider.value(
-      value: settings,
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider.value(value: settings),
+        ChangeNotifierProvider.value(value: reelTimer),
+      ],
       child: const AntiSocialApp(),
     ),
   );

@@ -131,7 +131,8 @@ html.as-fallback-tabbar #as-tabbar { display: flex; }
 [data-as-tab="direct"] { order: 3; }
 [data-as-tab="explore"] { order: 4; }
 [data-as-tab="profile"] { order: 5; }
-html.as-block-reels [data-as-tab="reels"] { display: none !important; }
+html.as-block-reels [data-as-tab="reels"],
+html.as-block-feed [data-as-tab="home"] { display: none !important; }
 
 /* Content can scroll under the pill but the last post stays reachable. */
 html.as-has-tabbar:not(.as-reels-page) main { padding-bottom: calc(var(--as-pill-h) + var(--as-sb) + 24px) !important; }

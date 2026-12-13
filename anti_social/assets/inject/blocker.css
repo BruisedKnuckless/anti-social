@@ -2,7 +2,8 @@
  * AntiSocial blocker styles. Injected at document start.
  *
  * Every rule is scoped by a class on <html> (set by blocker.js from the
- * config), so toggling a feature is just a class change: instant, no reload.
+ * blocking level), so changing the level is just a class change: instant,
+ * no reload.
  *
  * NEVER target Instagram's generated class names (x1lliihq...). Use href,
  * aria-label, role, or the data-as-* attributes blocker.js adds.
@@ -14,14 +15,32 @@ html.as-block-reels a[href="/reels/"],
 html.as-block-reels a[href^="/reels/"],
 html.as-block-reels a[href$="/reels/"] { display: none !important; }
 
-/* Video ("reel") posts in the home feed: separate toggle, off by default. */
-html.as-block-feed-videos [data-as-reel] { display: none !important; }
-
-/* ---- Stories -------------------------------------------------------- */
+/* ---- Stories (level 4) ------------------------------------------------ */
 html.as-block-stories [data-as-stories-tray] { display: none !important; }
 
-/* ---- Suggested / sponsored ----------------------------------------- */
-html.as-block-suggested [data-as-suggested] { display: none !important; }
+/* ---- Ads (level 1+) and people you don't follow (level 3+) ----------- */
+html.as-hide-ads [data-as-ad],
+html.as-hide-suggested [data-as-suggested] { display: none !important; }
+
+/* ---- Messages Only (level 4) ----------------------------------------- */
+/* Home tab: home opens the inbox at this level. */
+html.as-block-feed a[href="/"]:has(svg[aria-label="Home"]) { display: none !important; }
+/* Profiles: no grid, no tabs; a notice instead (#as-profile-note). */
+html.as-profile-locked [data-as-profile-grid],
+html.as-profile-locked [data-as-profile-tabs] { display: none !important; }
+#as-profile-note { display: none; }
+html.as-profile-locked #as-profile-note {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 48px 32px 64px;
+  text-align: center;
+  font: 15px/1.4 -apple-system, system-ui, Roboto, sans-serif;
+  color: inherit;
+}
+#as-profile-note svg { width: 44px; height: 44px; opacity: 0.85; }
+#as-profile-note .as-pn-text { max-width: 280px; opacity: 0.7; }
 
 /* ---- "Open in app" nags (always on) -------------------------------- */
 a[href^="instagram://"],

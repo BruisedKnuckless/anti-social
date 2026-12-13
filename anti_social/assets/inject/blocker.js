@@ -20,7 +20,6 @@
   // ---- 1. Every selector in one place ---------------------------------
   var SELECTORS = {
     reelsNav: 'a[href="/reels/"]',
-    reelLink: 'a[href*="/reel/"]',
     // Each story bubble in the tray: a button labelled "Story by <name>, ...".
     storyItem: 'main [role="button"][aria-label^="Story by"], main a[href*="/stories/"]',
     storyButton: 'main [role="button"]',
@@ -40,6 +39,8 @@
 
   var TEXT = {
     suggested: ['Suggested for you', 'Suggested posts', 'Suggested reels'],
+    // A "Follow" button on a feed post = someone you don't follow.
+    follow: ['Follow'],
     // Exact text of the small label under the author name on ads.
     adLabels: ['Ad', 'Sponsored'],
     yourStory: 'Your story',
@@ -74,14 +75,16 @@
     }
   }
 
+  // cfg = the blocking level's flags (BlockPolicy in Dart, same names).
   function applyClasses() {
     var h = document.documentElement;
     if (!h) return;
+    h.classList.toggle('as-hide-ads', !!cfg.hideAds);
+    h.classList.toggle('as-hide-suggested', !!cfg.hideSuggested);
     h.classList.toggle('as-block-reels', !!cfg.blockReels);
-    h.classList.toggle('as-block-feed-videos', !!cfg.blockFeedVideos);
     h.classList.toggle('as-block-stories', !!cfg.blockStories);
     h.classList.toggle('as-block-explore', !!cfg.blockExplore);
-    h.classList.toggle('as-block-suggested', !!cfg.blockSuggested);
+    h.classList.toggle('as-block-feed', !!cfg.blockFeed);
   }
 
   // ---- 4. Path rules (mirror of url_rules.dart) ------------------------
@@ -90,24 +93,38 @@
     return s === '' ? '/' : s;
   }
 
+  // Same text as Dart (kReelsExpiredTitle): Dart shows it as an alert.
+  var REELS_EXPIRED = 'Your reel time has expired';
+  var NOT_USERNAMES = ['explore', 'direct', 'accounts', 'stories', 'p', 'reel', 'reels'];
+
   // Returns null (allowed), {redirect: path, reason} or {block: true, reason}.
+  // Mirror of decideInstagramPath() in url_rules.dart.
   function decide(path) {
     var p = norm(path);
-    if (cfg.blockReels) {
-      if (p === '/reels' || p.indexOf('/reels/') === 0) return { redirect: '/', reason: 'Reels are blocked' };
-      var m = /^\/([^/]+)\/reels$/.exec(p);
-      if (m) return { redirect: '/' + m[1] + '/', reason: 'Reels are blocked' };
+    var tab = /^\/([^/]+)\/(reels|tagged)$/.exec(p);
+    if (tab && NOT_USERNAMES.indexOf(tab[1]) !== -1) tab = null;
+    if (p === '/reels' || p.indexOf('/reels/') === 0) {
+      if (cfg.blockReels) return { redirect: '/', reason: 'Reels are blocked' };
+      if (cfg.reelsExpired) return { block: true, reason: REELS_EXPIRED };
     }
-    if (cfg.blockDmReels && (p === '/reel' || p.indexOf('/reel/') === 0)) {
-      return { block: true, reason: 'Reels are blocked' };
+    if (p === '/reel' || p.indexOf('/reel/') === 0) {
+      if (cfg.reelsExpired) return { block: true, reason: REELS_EXPIRED };
+      if (cfg.blockPosts) return { block: true, reason: 'Posts and reels are blocked' };
+    }
+    if (cfg.blockPosts && (p === '/p' || p.indexOf('/p/') === 0)) {
+      return { block: true, reason: 'Posts and reels are blocked' };
+    }
+    if (tab && (cfg.lockProfiles || (cfg.blockReels && tab[2] === 'reels'))) {
+      return { redirect: '/' + tab[1] + '/', reason: cfg.lockProfiles ? 'Posts and reels are blocked' : 'Reels are blocked' };
     }
     if (cfg.blockExplore && (p === '/explore' ||
         (p.indexOf('/explore/') === 0 && p.indexOf('/explore/search') !== 0))) {
       return { redirect: '/explore/search/', reason: "Explore is blocked. Here's Search" };
     }
     if (cfg.blockStories && (p === '/stories' || p.indexOf('/stories/') === 0)) {
-      return { redirect: '/', reason: 'Stories are blocked' };
+      return { redirect: cfg.blockFeed ? '/direct/inbox/' : '/', reason: 'Stories are blocked' };
     }
+    if (cfg.blockFeed && p === '/') return { redirect: '/direct/inbox/', reason: '' };
     return null;
   }
 
@@ -198,13 +215,24 @@
     return false;
   }
 
+  // True if a button inside root reads exactly one of labels.
+  function hasButtonLabel(root, labels) {
+    var btns = root.querySelectorAll('button, [role="button"]');
+    for (var i = 0; i < btns.length; i++) {
+      if (labels.indexOf(textOf(btns[i]).trim()) !== -1) return true;
+    }
+    return false;
+  }
+
+  // Ads (level 1+) and posts from people you don't follow (level 3+) get
+  // separate tags so each level hides only its own.
   function tagArticles() {
     var articles = document.querySelectorAll(SELECTORS.feedArticle + ':not([data-as-done])');
     for (var i = 0; i < articles.length; i++) {
       var a = articles[i];
-      if (a.querySelector(SELECTORS.reelLink)) a.setAttribute('data-as-reel', '1');
       var t = textOf(a);
-      var suggested = hasExactLabel(a, TEXT.adLabels);
+      if (hasExactLabel(a, TEXT.adLabels)) a.setAttribute('data-as-ad', '1');
+      var suggested = hasButtonLabel(a, TEXT.follow);
       for (var j = 0; !suggested && j < TEXT.suggested.length; j++) {
         if (t.indexOf(TEXT.suggested[j]) !== -1) suggested = true;
       }
@@ -246,7 +274,7 @@
   // (or another tagged block): that box is one feed item / the tray.
   function outermostNonPost(el, main) {
     while (el.parentElement && el.parentElement !== main &&
-           !el.parentElement.querySelector('article, [data-as-stories-tray], [data-as-suggested]')) {
+           !el.parentElement.querySelector('article, [data-as-stories-tray], [data-as-suggested], [data-as-ad]')) {
       el = el.parentElement;
     }
     return el;
@@ -426,8 +454,8 @@
   // ---- Empty feed: everything left was blocked ----------------------------
   // Decided from our own tags + config (no layout reads, so no scroll jank).
   function isHiddenPost(a) {
-    return (cfg.blockFeedVideos && a.hasAttribute('data-as-reel')) ||
-           (cfg.blockSuggested && a.hasAttribute('data-as-suggested'));
+    return (cfg.hideAds && a.hasAttribute('data-as-ad')) ||
+           (cfg.hideSuggested && a.hasAttribute('data-as-suggested'));
   }
 
   function updateFeedState() {
@@ -447,7 +475,8 @@
     }
     var body = note.querySelector('.as-note-body');
     var text = 'AntiSocial hid ' + hidden + (hidden === 1 ? ' post' : ' posts') +
-      ' (reels, ads and suggestions). Check back later for new posts from people you follow.';
+      (cfg.hideSuggested ? ' (ads and suggestions)' : ' (ads)') +
+      '. Check back later for new posts from people you follow.';
     if (body.textContent !== text) body.textContent = text;
   }
 
@@ -506,6 +535,7 @@
     var html = '';
     TAB_ORDER.forEach(function (name) {
       if (name === 'reels' && cfg.blockReels) return;
+      if (name === 'home' && cfg.blockFeed) return;
       var href = (cache[name] && cache[name].href) ||
         { home: '/', reels: '/reels/', direct: '/direct/inbox/', explore: '/explore/' }[name];
       if (!href) return; // profile link unknown until we've seen the real tab bar
@@ -614,6 +644,56 @@
     return best;
   }
 
+  // ---- Messages Only: profiles without posts --------------------------------
+  // Hides the posts/reels grid and the tabs on every profile and shows
+  // PROFILE_NOTE in their place. Clicks on posts are blocked by decide().
+  var PROFILE_NOTE = 'This person\u2019s shared posts and reels are blocked by AntiSocial';
+  var LOCK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/>' +
+    '<path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>';
+
+  function isProfilePage() {
+    var m = /^\/([A-Za-z0-9._]+)\/?$/.exec(location.pathname);
+    return !!m && NOT_USERNAMES.concat(['notifications']).indexOf(m[1]) === -1;
+  }
+
+  function tagProfile() {
+    var h = document.documentElement;
+    var on = !!cfg.lockProfiles && isProfilePage();
+    h.classList.toggle('as-profile-locked', on);
+    var note = document.getElementById('as-profile-note');
+    if (!on) { if (note) note.remove(); return; }
+    var main = document.querySelector('main');
+    if (!main) return;
+    var header = main.querySelector('header');
+    // The grid: the outermost box around the first post tile that holds
+    // neither the profile header nor the followers link.
+    var tile = main.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+    var grid = null;
+    if (tile) {
+      grid = tile;
+      while (grid.parentElement && grid.parentElement !== main &&
+             !grid.parentElement.querySelector('header, a[href$="/followers/"]')) {
+        grid = grid.parentElement;
+      }
+      grid.setAttribute('data-as-profile-grid', '1');
+    }
+    var tabs = main.querySelector('[role="tablist"]');
+    if (tabs) tabs.setAttribute('data-as-profile-tabs', '1');
+    if (!note) {
+      note = document.createElement('div');
+      note.id = 'as-profile-note';
+      note.innerHTML = LOCK_ICON + '<div class="as-pn-text"></div>';
+      note.querySelector('.as-pn-text').textContent = PROFILE_NOTE;
+    }
+    var anchor = tabs || grid;
+    if (anchor) {
+      if (anchor.previousElementSibling !== note) anchor.insertAdjacentElement('beforebegin', note);
+    } else if (header && header.nextElementSibling !== note) {
+      header.insertAdjacentElement('afterend', note);
+    }
+  }
+
   // Tell Dart once per page when Instagram's shell is on screen, so the
   // launch skeleton can fade out.
   var shellNotified = false;
@@ -644,6 +724,7 @@
     tagChrome();
     tagLoaders();
     tagReelsPage();
+    tagProfile();
     updateFeedState();
     notifyShellReady();
     onRoute(false);

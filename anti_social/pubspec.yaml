@@ -36,6 +36,7 @@ dependencies:
   provider: ^6.1.5+1
   url_launcher: ^6.3.3
   lucide_icons_flutter: ^4.0.2
+  cupertino_icons: ^2.0.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
