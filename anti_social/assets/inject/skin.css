@@ -1,6 +1,8 @@
 /*
  * AntiSocial "native" skin: makes Instagram's mobile website look and feel
- * closer to the iOS app. Injected together with blocker.css.
+ * like Instagram's own app on each phone. Injected together with blocker.css.
+ * Same file in the iOS and Android apps; html.as-ios / html.as-android
+ * (from cfg.platform) switch the per-platform details at the bottom.
  *
  * Targets ONLY data-as-* attributes that blocker.js adds (tagChrome), plus
  * href/aria/role. Never Instagram's generated class names.
@@ -10,6 +12,7 @@
   --as-sb: max(env(safe-area-inset-bottom, 0px), var(--as-safe-bottom, 0px));
   --as-pill-h: 62px;
   --as-pill-gap: 16px;
+  --as-pill-bottom: 4px;
   --as-glass-bg: rgba(255, 255, 255, 0.72);
   --as-glass-border: rgba(0, 0, 0, 0.08);
   --as-glass-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
@@ -58,7 +61,7 @@ a, img, svg, [role="button"], [role="link"] { -webkit-touch-callout: none; }
 [data-as-tabbar-wrap] {
   left: var(--as-pill-gap) !important;
   right: var(--as-pill-gap) !important;
-  bottom: calc(var(--as-sb) + 4px) !important;
+  bottom: calc(var(--as-sb) + var(--as-pill-bottom)) !important;
   width: auto !important;
   padding: 0 !important;
   background: transparent !important;
@@ -116,7 +119,7 @@ html.as-has-tabbar [data-as-tabbar-wrap] {
   position: fixed;
   left: var(--as-pill-gap);
   right: var(--as-pill-gap);
-  bottom: calc(var(--as-sb) + 4px);
+  bottom: calc(var(--as-sb) + var(--as-pill-bottom));
   z-index: 50;
   color: var(--as-icon);
   flex-direction: row;
@@ -150,7 +153,7 @@ html.as-reels-page [data-as-reel-overlay] {
 #as-settings {
   position: fixed;
   right: var(--as-pill-gap);
-  bottom: calc(var(--as-sb) + 4px);
+  bottom: calc(var(--as-sb) + var(--as-pill-bottom));
   width: var(--as-pill-h);
   height: var(--as-pill-h);
   border-radius: 999px;
@@ -254,3 +257,38 @@ html.as-nav-tab-b main { animation: asFadeB 0.2s ease-out both; }
   html[class*="as-nav-"] main { animation: none !important; }
   [data-as-skel]::after { animation: none !important; }
 }
+
+/* ---- Android: Instagram's Android app ---------------------------------------
+ * Slimmer, more opaque pill above the system navigation bar, rounded-rect
+ * active tab, 24px icons, Material-style motion (short fade + slide).
+ */
+html.as-android {
+  --as-pill-h: 56px;
+  --as-pill-gap: 14px;
+  --as-pill-bottom: 12px;
+  --as-glass-bg: rgba(255, 255, 255, 0.96);
+  --as-glass-border: rgba(0, 0, 0, 0.06);
+  --as-glass-shadow: 0 2px 12px rgba(0, 0, 0, 0.14);
+  --as-tab-active: rgba(0, 0, 0, 0.06);
+}
+@media (prefers-color-scheme: dark) {
+  html.as-android {
+    --as-glass-bg: rgba(22, 25, 31, 0.96);
+    --as-glass-border: rgba(255, 255, 255, 0.10);
+    --as-glass-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+    --as-tab-active: rgba(255, 255, 255, 0.10);
+  }
+}
+html.as-android #as-tabbar,
+html.as-android [data-as-tabbar] { padding: 5px !important; }
+html.as-android #as-tabbar .as-tab-active,
+html.as-android [data-as-tab-active] { border-radius: 20px !important; }
+html.as-android #as-tabbar .as-tab svg,
+html.as-android [data-as-tab] svg { width: 24px !important; height: 24px !important; }
+html.as-android #as-tabbar .as-tab img { width: 24px; height: 24px; }
+html.as-android #as-settings svg { width: 22px; height: 22px; }
+
+@keyframes asAndPushA { from { transform: translate3d(10%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes asAndPushB { from { transform: translate3d(10%, 0, 0); opacity: 0; } to { transform: none; opacity: 1; } }
+html.as-android.as-nav-push-a main { animation: asAndPushA 0.26s cubic-bezier(0.2, 0, 0, 1) both; }
+html.as-android.as-nav-push-b main { animation: asAndPushB 0.26s cubic-bezier(0.2, 0, 0, 1) both; }

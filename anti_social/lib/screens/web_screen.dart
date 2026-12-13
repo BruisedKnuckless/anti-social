@@ -301,6 +301,13 @@ class _WebScreenState extends State<WebScreen> {
       _hideSkeleton();
     } else if (type == 'haptic') {
       HapticFeedback.selectionClick();
+    } else if (type == 'open_external' && data is String) {
+      // A link to another website, stopped by blocker.js.
+      final uri = Uri.tryParse(data);
+      if (uri != null) {
+        final d = decideNavigation(uri, _policy);
+        d is NavAllow ? _load(uri) : _act(d);
+      }
     } else if (type == 'open_settings') {
       HapticFeedback.lightImpact();
       _openSettings();

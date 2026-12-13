@@ -1,5 +1,8 @@
 /*
  * AntiSocial blocker engine. Injected at document start, main frame only.
+ * The same file ships in the iOS app (anti-social/anti_social) and the
+ * Android app (anti_social_android): keep the two copies identical.
+ * cfg.platform ('ios' / 'android') picks the native look in skin.css.
  *
  * Layers:
  *  1. Classes on <html> switch the static rules in blocker.css on/off.
@@ -12,6 +15,8 @@
  * path rules in sync with lib/utils/url_rules.dart.
  */
 (function () {
+  // Main frame only (Android may also inject into iframes).
+  if (window.top !== window) return;
   if (window.__AS_LOADED) return;
   window.__AS_LOADED = true;
 
@@ -85,6 +90,9 @@
     h.classList.toggle('as-block-stories', !!cfg.blockStories);
     h.classList.toggle('as-block-explore', !!cfg.blockExplore);
     h.classList.toggle('as-block-feed', !!cfg.blockFeed);
+    // Native look per phone (skin.css): iOS app or Android app.
+    h.classList.toggle('as-android', cfg.platform === 'android');
+    h.classList.toggle('as-ios', cfg.platform !== 'android');
   }
 
   // ---- 4. Path rules (mirror of url_rules.dart) ------------------------
@@ -190,6 +198,31 @@
       tabTapAt = Date.now();
       notify('haptic', null);
     }
+  }, true);
+
+  // Link taps: first line of the URL guard (Dart is the backstop; on Android
+  // it only sees full page loads). Never jump to the Instagram app or a
+  // store, send other websites to the browser, stop blocked pages.
+  var APP_SCHEMES = /^(instagram|intent|fb|market|itms-apps|itms-appss):/i;
+  var IN_APP_HOSTS = /(^|\.)(instagram\.com|cdninstagram\.com|facebook\.com|fbcdn\.net|fbsbx\.com)$/i;
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest && e.target.closest('a[href]');
+    if (!a) return;
+    var href = a.getAttribute('href') || '';
+    function stop() { e.preventDefault(); e.stopImmediatePropagation(); }
+    if (APP_SCHEMES.test(href)) { stop(); return; }
+    var url;
+    try { url = new URL(href, location.href); } catch (err) { return; }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+    if (url.hostname === 'l.instagram.com' || !IN_APP_HOSTS.test(url.hostname)) {
+      stop(); notify('open_external', url.href); return;
+    }
+    if (!/(^|\.)instagram\.com$/i.test(url.hostname)) return;
+    var d = decide(url.pathname);
+    if (!d) return;
+    stop();
+    notify('blocked', { path: url.pathname, reason: d.reason });
+    if (d.redirect) location.assign(d.redirect);
   }, true);
 
   // ---- 5. Sweep: tag what CSS can't target ------------------------------
@@ -783,6 +816,8 @@
 
 
   // ---- 8. Live config updates from Dart ---------------------------------
+  // Re-applies everything if the page dropped our style (Android fallback).
+  window.__AS_ENSURE = function () { ensureStyle(); applyClasses(); sweep(); };
   window.__AS_UPDATE = function (next) {
     Object.assign(cfg, next || {});
     var bar = document.getElementById('as-tabbar');

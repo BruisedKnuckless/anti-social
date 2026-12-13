@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
@@ -10,9 +11,16 @@ const String kJsAsset = 'assets/inject/blocker.js';
 const String kSkinAsset = 'assets/inject/skin.css';
 const String kReelsAsset = 'assets/inject/reels.js';
 
-/// `window.__AS_CONFIG = {...};` (the level's flags, see [BlockPolicy]).
+/// The level's flags (see [BlockPolicy]) plus the platform, which picks the
+/// native look in skin.css.
+Map<String, dynamic> pageConfig(BlockPolicy policy) => {
+      ...policy.toJson(),
+      'platform': defaultTargetPlatform == TargetPlatform.android ? 'android' : 'ios',
+    };
+
+/// `window.__AS_CONFIG = {...};`
 String configScriptSource(BlockPolicy policy) =>
-    'window.__AS_CONFIG = ${jsonEncode(policy.toJson())};';
+    'window.__AS_CONFIG = ${jsonEncode(pageConfig(policy))};';
 
 /// Stores the CSS on window (so blocker.js can re-add it if React removes it)
 /// and adds the <style> right away, before Instagram paints anything.
@@ -29,8 +37,8 @@ String cssInjectorSource(String css) => '''
 
 /// JS that pushes a new config into an already-loaded page.
 String liveUpdateSource(BlockPolicy policy) =>
-    'window.__AS_CONFIG = ${jsonEncode(policy.toJson())};'
-    'if (window.__AS_UPDATE) { window.__AS_UPDATE(${jsonEncode(policy.toJson())}); }';
+    'window.__AS_CONFIG = ${jsonEncode(pageConfig(policy))};'
+    'if (window.__AS_UPDATE) { window.__AS_UPDATE(${jsonEncode(pageConfig(policy))}); }';
 
 String? _css;
 String? _js;
