@@ -4,8 +4,6 @@ import '../ui/as_icons.dart';
 import '../ui/theme/tokens.dart';
 import '../ui/widgets/as_button.dart';
 import '../ui/widgets/as_error_view.dart';
-import '../ui/widgets/as_fab.dart';
-import '../ui/widgets/as_progress_bar.dart';
 import '../ui/widgets/as_snackbar.dart';
 
 /// Debug-only screen that shows every As* widget, for side-by-side
@@ -18,7 +16,6 @@ class GalleryScreen extends StatefulWidget {
 }
 
 class _GalleryScreenState extends State<GalleryScreen> {
-  double _progress = 0.6;
 
   @override
   Widget build(BuildContext context) {
@@ -41,19 +38,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   padding: const EdgeInsets.all(AsSpacing.lg),
                   child: Text('Widget gallery',
                       style: AsTextStyles.title.copyWith(color: c.textPrimary)),
-                ),
-                section('Progress bar'),
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: AsSpacing.lg),
-                  child: GestureDetector(
-                    onTap: () => setState(
-                        () => _progress = _progress >= 1 ? 0.2 : _progress + 0.2),
-                    child: Container(
-                      color: c.surfaceMuted,
-                      child: AsProgressBar(progress: _progress),
-                    ),
-                  ),
                 ),
                 section('Buttons'),
                 Padding(
@@ -103,16 +87,6 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   ]),
                 ),
               ],
-            ),
-          ),
-          Positioned(
-            right: AsSpacing.lg,
-            bottom: MediaQuery.paddingOf(context).bottom + AsSpacing.lg,
-            child: AsFab(
-              icon: AsIcons.settings,
-              semanticLabel: 'Settings',
-              onPressed: () =>
-                  AsSnackbar.show(context, 'Settings tapped'),
             ),
           ),
         ],

@@ -9,8 +9,6 @@ import 'package:anti_social/ui/theme/app_theme.dart';
 import 'package:anti_social/ui/theme/tokens.dart';
 import 'package:anti_social/ui/widgets/as_button.dart';
 import 'package:anti_social/ui/widgets/as_error_view.dart';
-import 'package:anti_social/ui/widgets/as_fab.dart';
-import 'package:anti_social/ui/widgets/as_progress_bar.dart';
 import 'package:anti_social/ui/widgets/as_snackbar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -58,13 +56,6 @@ final _cases = <_Case>[
   }),
   _Case('error_view', const Size(390, 420), (_) {
     return const AsErrorView(onRetry: _noop);
-  }),
-  _Case('fab_progress', const Size(390, 140), (context) {
-    return const Column(mainAxisSize: MainAxisSize.min, children: [
-      AsProgressBar(progress: 0.6),
-      SizedBox(height: AsSpacing.xl),
-      AsFab(icon: AsIcons.settings, semanticLabel: 'Settings', onPressed: _noop),
-    ]);
   }),
   _Case(
     'snackbar',

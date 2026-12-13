@@ -1,25 +1,33 @@
 /*
- * Anti-Social blocker styles (Android app).
- * The blocking level sets classes on <html> (as-*), so changing the level is
- * a class flip with no reload. blocker.js tags elements CSS can't target
- * with data-as-tag="…" tokens. Nav-link rules are generated from
- * selectors.json by script_builder.dart and appended below this file.
+ * AntiSocial blocker styles. Injected at document start.
+ *
+ * Every rule is scoped by a class on <html> (set by blocker.js from the
+ * blocking level), so changing the level is just a class change: instant,
+ * no reload.
+ *
+ * NEVER target Instagram's generated class names (x1lliihq...). Use href,
+ * aria-label, role, or the data-as-* attributes blocker.js adds.
  */
 
-/* Ads (level 1+), people you don't follow (level 3+), stories (level 4). */
-html.as-hide-ads [data-as-tag~="ad"],
-html.as-hide-suggested [data-as-tag~="suggested"],
-html.as-block-stories [data-as-tag~="stories"],
-[data-as-tag~="openapp"] {
-  display: none !important;
-}
+/* ---- Reels ---------------------------------------------------------- */
+/* Reels tab in the nav, any link to the reels feed, profile "Reels" tabs. */
+html.as-block-reels a[href="/reels/"],
+html.as-block-reels a[href^="/reels/"],
+html.as-block-reels a[href$="/reels/"] { display: none !important; }
+
+/* ---- Stories (level 4) ------------------------------------------------ */
+html.as-block-stories [data-as-stories-tray] { display: none !important; }
+
+/* ---- Ads (level 1+) and people you don't follow (level 3+) ----------- */
+html.as-hide-ads [data-as-ad],
+html.as-hide-suggested [data-as-suggested] { display: none !important; }
 
 /* ---- Messages Only (level 4) ----------------------------------------- */
 /* Home tab: home opens the inbox at this level. */
 html.as-block-feed a[href="/"]:has(svg[aria-label="Home"]) { display: none !important; }
 /* Profiles: no grid, no tabs; a notice instead (#as-profile-note). */
-html.as-profile-locked [data-as-tag~="profile-grid"],
-html.as-profile-locked [data-as-tag~="profile-tabs"] { display: none !important; }
+html.as-profile-locked [data-as-profile-grid],
+html.as-profile-locked [data-as-profile-tabs] { display: none !important; }
 #as-profile-note { display: none; }
 html.as-profile-locked #as-profile-note {
   display: flex;
@@ -33,3 +41,10 @@ html.as-profile-locked #as-profile-note {
 }
 #as-profile-note svg { width: 44px; height: 44px; opacity: 0.85; }
 #as-profile-note .as-pn-text { max-width: 280px; opacity: 0.7; }
+
+/* ---- "Open in app" nags (always on) -------------------------------- */
+a[href^="instagram://"],
+a[href*="apps.apple.com"],
+a[href*="itunes.apple.com"],
+a[href*="play.google.com/store"],
+[data-as-app-nag] { display: none !important; }

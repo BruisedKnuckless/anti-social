@@ -20,8 +20,6 @@ import '../services/script_builder.dart';
 import '../ui/as_icons.dart';
 import '../ui/theme/tokens.dart';
 import '../ui/widgets/as_error_view.dart';
-import '../ui/widgets/as_fab.dart';
-import '../ui/widgets/as_progress_bar.dart';
 import '../ui/widgets/as_snackbar.dart';
 import '../utils/url_rules.dart';
 
@@ -44,8 +42,10 @@ class _WebScreenState extends State<WebScreen> {
   /// What is blocked right now (level + today's reel timer).
   late BlockPolicy _policy;
 
-  double _progress = 0;
   bool _hasError = false;
+
+  /// Native pull-to-refresh (SwipeRefreshLayout on Android).
+  late final PullToRefreshController _pullToRefresh;
   DateTime _lastToast = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
@@ -57,11 +57,19 @@ class _WebScreenState extends State<WebScreen> {
     _policy = _timer.policy;
     // The timer also re-notifies on every settings change.
     _timer.addListener(_onPolicyMaybeChanged);
+    _pullToRefresh = PullToRefreshController(
+      settings: PullToRefreshSettings(),
+      onRefresh: () {
+        HapticFeedback.mediumImpact();
+        _controller?.reload();
+      },
+    );
   }
 
   @override
   void dispose() {
     _timer.removeListener(_onPolicyMaybeChanged);
+    _pullToRefresh.dispose();
     super.dispose();
   }
 
@@ -167,6 +175,8 @@ class _WebScreenState extends State<WebScreen> {
   void _guardHistory(InAppWebViewController c, WebUri? url) {
     if (url == null) return;
     _timer.setPath(url.path);
+    // Pulling down inside a chat loads older messages, not a refresh.
+    _pullToRefresh.setEnabled(!url.path.startsWith('/direct/t/'));
     if (decideNavigation(url, _policy) is NavAllow) return;
     Future.delayed(const Duration(milliseconds: 400), () async {
       final now = await c.getUrl();
@@ -204,6 +214,12 @@ class _WebScreenState extends State<WebScreen> {
         debugPrint('[AntiSocial] selector missing: $data');
       case 'haptic':
         HapticFeedback.selectionClick();
+      case 'open_settings':
+        HapticFeedback.lightImpact();
+        showBlockingSheet(context);
+      case 'shell_ready':
+      case 'loaded':
+        break;
       default:
         if (kDebugMode) debugPrint('[AntiSocial] event: $msg');
     }
@@ -230,6 +246,7 @@ class _WebScreenState extends State<WebScreen> {
                 initialSettings: _settings,
                 initialUserScripts:
                     UnmodifiableListView(_scripts.userScripts(_policy)),
+                pullToRefreshController: _pullToRefresh,
                 onWebViewCreated: (controller) {
                   _controller = controller;
                   controller.addJavaScriptHandler(
@@ -244,15 +261,15 @@ class _WebScreenState extends State<WebScreen> {
                 onUpdateVisitedHistory: (controller, url, _) =>
                     _guardHistory(controller, url),
                 onLoadStop: (controller, url) async {
+                  _pullToRefresh.endRefreshing();
                   if (url != null) _timer.setPath(url.path);
                   // Fallback if document-start scripts didn't run.
                   await controller.evaluateJavascript(
                       source: _scripts.fallbackSource(_policy));
                 },
-                onProgressChanged: (_, p) =>
-                    setState(() => _progress = p / 100),
                 onReceivedError: (_, request, error) {
                   if (request.isForMainFrame != true) return;
+                  _pullToRefresh.endRefreshing();
                   if (error.type == WebResourceErrorType.CANCELLED) return;
                   // Errors for URLs we redirected or opened elsewhere.
                   if (decideNavigation(request.url, _policy) is! NavAllow) {
@@ -260,12 +277,6 @@ class _WebScreenState extends State<WebScreen> {
                   }
                   setState(() => _hasError = true);
                 },
-              ),
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: AsProgressBar(progress: _progress),
               ),
               // Reel time left, over the reels page (level 2).
               const Positioned(
@@ -276,16 +287,6 @@ class _WebScreenState extends State<WebScreen> {
               ),
               if (_hasError)
                 Positioned.fill(child: AsErrorView(onRetry: _retry)),
-              if (!_hasError)
-                Positioned(
-                  right: AsSpacing.md,
-                  bottom: 72, // above Instagram's bottom tab bar
-                  child: AsFab(
-                    icon: AsIcons.settings,
-                    semanticLabel: 'Blocking settings',
-                    onPressed: () => showBlockingSheet(context),
-                  ),
-                ),
             ],
           ),
         ),
