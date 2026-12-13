@@ -1,147 +1,130 @@
-import 'package:anti_social/models/blocker_config.dart';
+// Same tests in the iOS and Android apps (they share lib/utils/url_rules.dart).
+import 'package:anti_social/blocking/block_level.dart';
 import 'package:anti_social/utils/url_rules.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+BlockPolicy at(int level, {bool timeUp = false}) =>
+    BlockPolicy.of(BlockLevel.fromValue(level), reelTimeUp: timeUp);
+
+NavDecision d(String url, BlockPolicy p) => decideNavigation(Uri.parse(url), p);
+
+const ig = 'https://www.instagram.com';
+
 void main() {
-  const all = BlockerConfig(
-      blockReels: true,
-      blockStories: true,
-      blockExplore: true,
-      blockSuggested: true);
-  const none = BlockerConfig(
-      blockReels: false,
-      blockStories: false,
-      blockExplore: false,
-      blockSuggested: false);
-  Uri u(String s) => Uri.parse(s);
-
-  group('blockedFeature', () {
-    test('reels paths', () {
-      for (final p in [
-        '/reels/',
-        '/reels',
-        '/reel/C9xYz123/',
-        '/someone/reels/',
-        '/someone/reel/C9xYz123/',
-      ]) {
-        expect(blockedFeature(u('https://www.instagram.com$p'), all),
-            BlockedFeature.reels,
-            reason: p);
+  group('level 0-1: reels, explore and stories open', () {
+    for (final level in [0, 1]) {
+      for (final path in ['/reels/', '/reel/Cxyz123/', '/explore/', '/stories/friend/1/', '/some.user/reels/', '/p/abc/']) {
+        test('level $level allows $path', () => expect(d('$ig$path', at(level)), isA<NavAllow>()));
       }
-    });
+    }
+  });
 
-    test('explore paths, but search stays allowed', () {
-      expect(blockedFeature(u('https://www.instagram.com/explore/'), all),
-          BlockedFeature.explore);
-      expect(
-          blockedFeature(u('https://www.instagram.com/explore/tags/cats/'), all),
-          BlockedFeature.explore);
-      expect(
-          blockedFeature(u('https://www.instagram.com/explore/search/'), all),
-          isNull);
+  group('level 2: reel timer', () {
+    test('reels open while time is left', () {
+      expect(d('$ig/reels/', at(2)), isA<NavAllow>());
+      expect(d('$ig/reel/Cxyz123/', at(2)), isA<NavAllow>());
     });
-
-    test('stories paths', () {
-      expect(
-          blockedFeature(
-              u('https://www.instagram.com/stories/someone/123/'), all),
-          BlockedFeature.stories);
+    test('time up: reels feed and DM reels are blocked with the expired message', () {
+      final feed = d('$ig/reels/', at(2, timeUp: true));
+      final dm = d('$ig/reel/Cxyz123/', at(2, timeUp: true));
+      expect(feed, isA<NavBlock>());
+      expect((feed as NavBlock).reason, kReelsExpiredTitle);
+      expect((dm as NavBlock).reason, kReelsExpiredTitle);
     });
-
-    test('normal pages are allowed', () {
-      for (final p in [
-        '/',
-        '/p/C9xYz123/',
-        '/direct/inbox/',
-        '/direct/t/123/',
-        '/someone/',
-        '/accounts/edit/',
-        '/reelsfan/', // a username that starts with "reels"
-        '/someone/tagged/',
-      ]) {
-        expect(blockedFeature(u('https://www.instagram.com$p'), all), isNull,
-            reason: p);
-      }
+    test('time up only matters at level 2', () {
+      expect(d('$ig/reels/', at(1, timeUp: true)), isA<NavAllow>());
     });
-
-    test('nothing is blocked when toggles are off', () {
-      expect(isBlockedPath(u('https://www.instagram.com/reels/'), none),
-          isFalse);
-      expect(isBlockedPath(u('https://www.instagram.com/explore/'), none),
-          isFalse);
-      expect(
-          isBlockedPath(u('https://www.instagram.com/stories/a/1/'), none),
-          isFalse);
-    });
-
-    test('only Instagram hosts are checked', () {
-      expect(isBlockedPath(u('https://example.com/reels/'), all), isFalse);
+    test('explore and stories stay open', () {
+      expect(d('$ig/explore/', at(2)), isA<NavAllow>());
+      expect(d('$ig/stories/friend/1/', at(2)), isA<NavAllow>());
     });
   });
 
-  group('classifyUrl', () {
-    test('Instagram pages load in the app', () {
-      expect(classifyUrl(u('https://www.instagram.com/'), all), UrlAction.allow);
-      expect(classifyUrl(u('https://instagram.com/p/abc/'), all),
-          UrlAction.allow);
-      expect(classifyUrl(u('https://scontent.cdninstagram.com/x.jpg'), all),
-          UrlAction.allow);
+  group('level 3: focus', () {
+    test('reels feed redirects home', () {
+      final r = d('$ig/reels/', at(3)) as NavRedirect;
+      expect(r.target.path, '/');
+      expect(d('$ig/reels', at(3)), isA<NavRedirect>());
     });
-
-    test('blocked Instagram pages are blocked', () {
-      expect(classifyUrl(u('https://www.instagram.com/reels/'), all),
-          UrlAction.block);
-      expect(classifyUrl(u('https://www.instagram.com/explore/'), all),
-          UrlAction.block);
+    test('profile reels tab goes to the profile', () {
+      expect((d('$ig/some.user/reels/', at(3)) as NavRedirect).target.path, '/some.user/');
     });
-
-    test('Facebook login stays in the app', () {
-      expect(classifyUrl(u('https://m.facebook.com/login.php'), all),
-          UrlAction.allow);
-      expect(classifyUrl(u('https://www.facebook.com/dialog/oauth'), all),
-          UrlAction.allow);
+    test('tagged tab and reels sent in DMs still open', () {
+      expect(d('$ig/some.user/tagged/', at(3)), isA<NavAllow>());
+      expect(d('$ig/reel/Cxyz123/', at(3)), isA<NavAllow>());
+      expect(d('$ig/p/abc/', at(3)), isA<NavAllow>());
     });
-
-    test('app-launch schemes are cancelled', () {
-      for (final s in [
-        'instagram://user?username=x',
-        'intent://instagram.com/#Intent;package=com.instagram.android;end',
-        'fb://profile',
-        'market://details?id=com.instagram.android',
-        'itms-apps://apps.apple.com/app/id389801252',
-      ]) {
-        expect(classifyUrl(u(s), all), UrlAction.cancel, reason: s);
-      }
+    test('explore grid goes to search; search stays', () {
+      expect((d('$ig/explore/', at(3)) as NavRedirect).target.path, '/explore/search/');
+      expect(d('$ig/explore/tags/cats/', at(3)), isA<NavRedirect>());
+      expect(d('$ig/explore/search/', at(3)), isA<NavAllow>());
     });
-
-    test('other sites open externally', () {
-      expect(classifyUrl(u('https://example.com/'), all), UrlAction.external);
-      expect(classifyUrl(u('https://l.instagram.com/?u=https%3A%2F%2Fexample.com'), all),
-          UrlAction.external);
-      expect(classifyUrl(u('mailto:a@b.c'), all), UrlAction.external);
-      // Look-alike hosts are not Instagram.
-      expect(classifyUrl(u('https://notinstagram.com/'), all),
-          UrlAction.external);
-    });
-
-    test('page-internal schemes are allowed', () {
-      expect(classifyUrl(u('about:blank'), all), UrlAction.allow);
-      expect(classifyUrl(u('blob:https://www.instagram.com/x'), all),
-          UrlAction.allow);
+    test('stories and the feed stay', () {
+      expect(d('$ig/stories/friend/1/', at(3)), isA<NavAllow>());
+      expect(d('$ig/', at(3)), isA<NavAllow>());
     });
   });
 
-  test('externalTarget unwraps l.instagram.com', () {
-    expect(
-        externalTarget(u(
-            'https://l.instagram.com/?u=https%3A%2F%2Fexample.com%2Fa&e=xyz')),
-        u('https://example.com/a'));
-    expect(externalTarget(u('https://example.com/')), u('https://example.com/'));
+  group('level 4: messages only', () {
+    test('home opens the inbox quietly', () {
+      final r = d('$ig/', at(4)) as NavRedirect;
+      expect(r.target.path, '/direct/inbox/');
+      expect(r.reason, isEmpty);
+    });
+    test('posts and reels (e.g. sent in DMs) are blocked', () {
+      expect(d('$ig/p/abc/', at(4)), isA<NavBlock>());
+      expect(d('$ig/reel/Cxyz123/', at(4)), isA<NavBlock>());
+    });
+    test('stories go to the inbox', () {
+      expect((d('$ig/stories/friend/1/', at(4)) as NavRedirect).target.path, '/direct/inbox/');
+      expect(d('$ig/stories/highlights/123/', at(4)), isA<NavRedirect>());
+    });
+    test('profile reels and tagged tabs go to the profile', () {
+      expect((d('$ig/some.user/tagged/', at(4)) as NavRedirect).target.path, '/some.user/');
+      expect((d('$ig/some.user/reels/', at(4)) as NavRedirect).target.path, '/some.user/');
+    });
+    for (final path in ['/direct/inbox/', '/direct/t/123/', '/some.user/', '/explore/search/', '/accounts/edit/']) {
+      test('allows $path', () => expect(d('$ig$path', at(4)), isA<NavAllow>()));
+    }
   });
 
-  test('BlockerConfig json round-trip', () {
-    const cfg = BlockerConfig(blockReels: false, blockSuggested: true);
-    expect(BlockerConfig.fromJson(cfg.toJson()), cfg);
-    expect(BlockerConfig.fromJson({}), const BlockerConfig());
+  group('always', () {
+    final p = at(4);
+    test('Instagram CDN and Facebook login load', () {
+      expect(d('https://scontent.cdninstagram.com/v/x.jpg', p), isA<NavAllow>());
+      expect(d('https://m.facebook.com/login/', p), isA<NavAllow>());
+    });
+    test('about:blank and blob', () {
+      expect(d('about:blank', p), isA<NavAllow>());
+      expect(d('blob:https://www.instagram.com/abc', p), isA<NavAllow>());
+    });
+    test('instagram:// and app store links are cancelled', () {
+      expect(d('instagram://user?username=x', p), isA<NavCancel>());
+      expect(d('itms-apps://apps.apple.com/app/id389801252', p), isA<NavCancel>());
+    });
+    test('external hosts open outside', () {
+      final r = d('https://example.com/page', p);
+      expect((r as NavExternal).uri.host, 'example.com');
+      expect(d('https://notinstagram.com/', p), isA<NavExternal>());
+    });
+    test('mailto/tel open outside', () {
+      expect(d('mailto:a@b.c', p), isA<NavExternal>());
+      expect(d('tel:123', p), isA<NavExternal>());
+    });
+    test('l.instagram.com link shim unwraps to the real URL', () {
+      final r = d('https://l.instagram.com/?u=https%3A%2F%2Fexample.com%2Fx&e=abc', p);
+      expect((r as NavExternal).uri.toString(), 'https://example.com/x');
+    });
+    test('iframes are not policed by host', () {
+      expect(decideNavigation(Uri.parse('https://example.com/embed'), p, isMainFrame: false),
+          isA<NavAllow>());
+    });
+  });
+
+  test('normalizePath', () {
+    expect(normalizePath(''), '/');
+    expect(normalizePath('/'), '/');
+    expect(normalizePath('/reels/'), '/reels');
+    expect(normalizePath('/a//'), '/a');
   });
 }

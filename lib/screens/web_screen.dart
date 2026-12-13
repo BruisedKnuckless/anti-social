@@ -8,11 +8,15 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../blocking/block_level.dart';
+import '../blocking/blocking_settings.dart';
+import '../blocking/blocking_sheet.dart';
+import '../blocking/reel_countdown.dart';
+import '../blocking/reel_timer.dart';
+import '../blocking/reels_expired_alert.dart';
 import '../core/constants.dart';
-import '../models/blocker_config.dart';
 import '../platform/webview_settings.dart';
 import '../services/script_builder.dart';
-import '../services/settings_service.dart';
 import '../ui/as_icons.dart';
 import '../ui/theme/tokens.dart';
 import '../ui/widgets/as_error_view.dart';
@@ -20,7 +24,6 @@ import '../ui/widgets/as_fab.dart';
 import '../ui/widgets/as_progress_bar.dart';
 import '../ui/widgets/as_snackbar.dart';
 import '../utils/url_rules.dart';
-import 'settings_sheet.dart';
 
 /// Instagram Web in a full-screen WebView, with the blocker injected and the
 /// URL guard on every navigation.
@@ -34,9 +37,12 @@ class WebScreen extends StatefulWidget {
 class _WebScreenState extends State<WebScreen> {
   InAppWebViewController? _controller;
   final _settings = buildWebViewSettings();
-  late final SettingsService _settingsService;
+  late final BlockingSettings _blocking;
+  late final ReelTimer _timer;
   late final ScriptBuilder _scripts;
-  late BlockerConfig _cfg;
+
+  /// What is blocked right now (level + today's reel timer).
+  late BlockPolicy _policy;
 
   double _progress = 0;
   bool _hasError = false;
@@ -45,28 +51,37 @@ class _WebScreenState extends State<WebScreen> {
   @override
   void initState() {
     super.initState();
-    _settingsService = context.read<SettingsService>();
+    _blocking = context.read<BlockingSettings>();
+    _timer = context.read<ReelTimer>();
     _scripts = context.read<ScriptBuilder>();
-    _cfg = _settingsService.config;
-    _settingsService.addListener(_onConfigChanged);
+    _policy = _timer.policy;
+    // The timer also re-notifies on every settings change.
+    _timer.addListener(_onPolicyMaybeChanged);
   }
 
   @override
   void dispose() {
-    _settingsService.removeListener(_onConfigChanged);
+    _timer.removeListener(_onPolicyMaybeChanged);
     super.dispose();
   }
 
-  // ---------------------------------------------------------------- config
+  // ---------------------------------------------------------------- policy
 
-  Future<void> _onConfigChanged() async {
-    _cfg = _settingsService.config;
+  /// Runs on every timer tick and settings change; acts only when the
+  /// policy actually changed (new level, reel time ran out, midnight).
+  Future<void> _onPolicyMaybeChanged() async {
+    final next = _timer.policy;
+    if (next == _policy) return;
+    _policy = next;
     final c = _controller;
     if (c == null) return;
     // Live: flip classes in the current page. Next load: new user scripts.
-    await c.evaluateJavascript(source: _scripts.liveUpdateSource(_cfg));
+    await c.evaluateJavascript(source: _scripts.liveUpdateSource(next));
     await c.removeUserScriptsByGroupName(groupName: ScriptBuilder.groupName);
-    await c.addUserScripts(userScripts: _scripts.userScripts(_cfg));
+    await c.addUserScripts(userScripts: _scripts.userScripts(next));
+    // Messages Only: leave the feed for the inbox.
+    final url = await c.getUrl();
+    if (url != null) await _act(decideNavigation(url, next));
   }
 
   // ----------------------------------------------------------- navigation
@@ -82,6 +97,10 @@ class _WebScreenState extends State<WebScreen> {
     }
   }
 
+  Future<void> _load(Uri uri) async {
+    await _controller?.loadUrl(urlRequest: URLRequest(url: WebUri.uri(uri)));
+  }
+
   Future<void> _retry() async {
     setState(() => _hasError = false);
     final current = await _controller?.getUrl();
@@ -91,57 +110,79 @@ class _WebScreenState extends State<WebScreen> {
     await _controller?.loadUrl(urlRequest: URLRequest(url: url));
   }
 
-  void _toastBlocked(BlockedFeature f) {
+  void _showBlocked(String reason) {
+    if (reason.isEmpty) return; // quiet redirect (e.g. Messages Only home)
+    if (reason == kReelsExpiredTitle) {
+      HapticFeedback.mediumImpact();
+      if (mounted) showReelsExpiredAlert(context, minutes: _blocking.reelMinutes);
+      return;
+    }
     final now = DateTime.now();
     if (now.difference(_lastToast) < const Duration(seconds: 2)) return;
     _lastToast = now;
-    if (mounted) AsSnackbar.show(context, blockedMessage(f), icon: AsIcons.blocked);
+    if (mounted) AsSnackbar.show(context, reason, icon: AsIcons.blocked);
   }
 
   Future<void> _openExternal(Uri uri) async {
-    final target = externalTarget(uri);
     try {
-      await launchUrl(target, mode: LaunchMode.externalApplication);
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
     } catch (_) {
       // No app can open it; nothing else to do.
     }
   }
 
-  Future<void> _redirectAway(BlockedFeature f) async {
-    final path = redirectPathFor(f);
-    await _controller?.loadUrl(
-        urlRequest: URLRequest(url: WebUri('https://www.instagram.com$path')));
+  /// Applies a decision for a navigation that was stopped or already
+  /// happened (SPA). Returns true if it acted.
+  Future<bool> _act(NavDecision d) async {
+    switch (d) {
+      case NavAllow():
+        return false;
+      case NavCancel():
+        return true;
+      case NavExternal(:final uri):
+        await _openExternal(uri);
+        return true;
+      case NavRedirect(:final target, :final reason):
+        _showBlocked(reason);
+        await _load(target);
+        return true;
+      case NavBlock(:final reason):
+        _showBlocked(reason);
+        return true;
+    }
   }
 
   /// Backup guard for page loads that blocker.js didn't stop (typed URLs,
   /// redirects, links opened by scripts).
   Future<void> _guardLoadStart(InAppWebViewController c, WebUri? url) async {
     if (url == null) return;
-    switch (classifyUrl(url, _cfg)) {
-      case UrlAction.allow:
-        return;
-      case UrlAction.cancel:
-        await c.stopLoading();
-      case UrlAction.external:
-        await c.stopLoading();
-        await _openExternal(url);
-      case UrlAction.block:
-        await c.stopLoading();
-        final f = blockedFeature(url, _cfg)!;
-        _toastBlocked(f);
-        await _redirectAway(f);
-    }
+    final d = decideNavigation(url, _policy);
+    if (d is NavAllow) return;
+    await c.stopLoading();
+    await _act(d);
   }
 
   /// SPA route changes (history.pushState) don't trigger a page load.
   /// blocker.js redirects these itself; this is the safety net.
   void _guardHistory(InAppWebViewController c, WebUri? url) {
-    if (url == null || !isBlockedPath(url, _cfg)) return;
-    final f = blockedFeature(url, _cfg)!;
-    _toastBlocked(f);
+    if (url == null) return;
+    _timer.setPath(url.path);
+    if (decideNavigation(url, _policy) is NavAllow) return;
     Future.delayed(const Duration(milliseconds: 400), () async {
       final now = await c.getUrl();
-      if (now != null && isBlockedPath(now, _cfg)) await _redirectAway(f);
+      if (now == null) return;
+      final d = decideNavigation(now, _policy);
+      if (d is NavAllow) return;
+      if (d is NavBlock) {
+        _showBlocked(d.reason);
+        if (await c.canGoBack()) {
+          await c.goBack();
+        } else {
+          await _load(Uri.parse(_policy.blockFeed ? kInboxUrl : kHomeUrl));
+        }
+        return;
+      }
+      await _act(d);
     });
   }
 
@@ -153,14 +194,16 @@ class _WebScreenState extends State<WebScreen> {
     final data = msg['data'];
     switch (msg['type']) {
       case 'blocked':
-        final name = data is Map ? data['feature'] : null;
-        final f = BlockedFeature.values.where((v) => v.name == name);
-        if (f.isNotEmpty) _toastBlocked(f.first);
+        _showBlocked((data is Map ? data['reason'] as String? : null) ?? 'Blocked');
       case 'open_external':
         final uri = data is String ? Uri.tryParse(data) : null;
-        if (uri != null) _openExternal(uri);
+        if (uri == null) return;
+        final d = decideNavigation(uri, _policy);
+        d is NavAllow ? _load(uri) : _act(d);
       case 'selector_missing':
         debugPrint('[AntiSocial] selector missing: $data');
+      case 'haptic':
+        HapticFeedback.selectionClick();
       default:
         if (kDebugMode) debugPrint('[AntiSocial] event: $msg');
     }
@@ -182,10 +225,11 @@ class _WebScreenState extends State<WebScreen> {
           child: Stack(
             children: [
               InAppWebView(
-                initialUrlRequest: URLRequest(url: WebUri(kHomeUrl)),
+                initialUrlRequest: URLRequest(
+                    url: WebUri(_policy.blockFeed ? kInboxUrl : kHomeUrl)),
                 initialSettings: _settings,
                 initialUserScripts:
-                    UnmodifiableListView(_scripts.userScripts(_cfg)),
+                    UnmodifiableListView(_scripts.userScripts(_policy)),
                 onWebViewCreated: (controller) {
                   _controller = controller;
                   controller.addJavaScriptHandler(
@@ -200,9 +244,10 @@ class _WebScreenState extends State<WebScreen> {
                 onUpdateVisitedHistory: (controller, url, _) =>
                     _guardHistory(controller, url),
                 onLoadStop: (controller, url) async {
+                  if (url != null) _timer.setPath(url.path);
                   // Fallback if document-start scripts didn't run.
                   await controller.evaluateJavascript(
-                      source: _scripts.fallbackSource(_cfg));
+                      source: _scripts.fallbackSource(_policy));
                 },
                 onProgressChanged: (_, p) =>
                     setState(() => _progress = p / 100),
@@ -210,7 +255,7 @@ class _WebScreenState extends State<WebScreen> {
                   if (request.isForMainFrame != true) return;
                   if (error.type == WebResourceErrorType.CANCELLED) return;
                   // Errors for URLs we redirected or opened elsewhere.
-                  if (classifyUrl(request.url, _cfg) != UrlAction.allow) {
+                  if (decideNavigation(request.url, _policy) is! NavAllow) {
                     return;
                   }
                   setState(() => _hasError = true);
@@ -222,6 +267,13 @@ class _WebScreenState extends State<WebScreen> {
                 right: 0,
                 child: AsProgressBar(progress: _progress),
               ),
+              // Reel time left, over the reels page (level 2).
+              const Positioned(
+                top: 8,
+                left: 0,
+                right: 0,
+                child: Center(child: ReelCountdown()),
+              ),
               if (_hasError)
                 Positioned.fill(child: AsErrorView(onRetry: _retry)),
               if (!_hasError)
@@ -231,7 +283,7 @@ class _WebScreenState extends State<WebScreen> {
                   child: AsFab(
                     icon: AsIcons.settings,
                     semanticLabel: 'Blocking settings',
-                    onPressed: () => showSettingsSheet(context),
+                    onPressed: () => showBlockingSheet(context),
                   ),
                 ),
             ],

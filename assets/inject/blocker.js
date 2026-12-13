@@ -1,7 +1,10 @@
 /*
- * Anti-Social blocker engine. Identical on iOS and Android.
- * Injected at document start after window.__AS_CONFIG, __AS_SELECTORS and
- * __AS_CSS are set by script_builder.dart.
+ * Anti-Social blocker engine (Android app). Injected at document start after
+ * window.__AS_CONFIG (the blocking level's flags, BlockPolicy in Dart),
+ * __AS_SELECTORS and __AS_CSS are set by script_builder.dart.
+ *
+ * The path rules in decide() mirror lib/utils/url_rules.dart, and the level
+ * behaviour matches the iOS app's blocker.js.
  */
 (function () {
   'use strict';
@@ -43,36 +46,66 @@
   function applyClasses() {
     var h = document.documentElement;
     if (!h) return;
+    h.classList.toggle('as-hide-ads', !!cfg.hideAds);
+    h.classList.toggle('as-hide-suggested', !!cfg.hideSuggested);
     h.classList.toggle('as-block-reels', !!cfg.blockReels);
     h.classList.toggle('as-block-stories', !!cfg.blockStories);
     h.classList.toggle('as-block-explore', !!cfg.blockExplore);
-    h.classList.toggle('as-block-suggested', !!cfg.blockSuggested);
+    h.classList.toggle('as-block-feed', !!cfg.blockFeed);
   }
 
   // ---------------------------------------------------------------- routes
-  function re(src) { try { return src ? new RegExp(src) : null; } catch (e) { return null; } }
-  var paths = cfg.paths || {};
-  var reReels = re(paths.reels);
-  var reExplore = re(paths.explore);
-  var reStories = re(paths.stories);
-  var searchPath = sel.searchPath || '/explore/search/';
+  // Same text as Dart (kReelsExpiredTitle): Dart shows it as an alert.
+  var REELS_EXPIRED = 'Your reel time has expired';
+  var NOT_USERNAMES = ['explore', 'direct', 'accounts', 'stories', 'p', 'reel', 'reels'];
 
-  function blockedFeature(p) {
-    if (cfg.blockReels && reReels && reReels.test(p)) return 'reels';
-    if (cfg.blockExplore && reExplore && reExplore.test(p)) return 'explore';
-    if (cfg.blockStories && reStories && reStories.test(p)) return 'stories';
+  function norm(p) {
+    var s = (p || '/').replace(/\/+$/, '');
+    return s === '' ? '/' : s;
+  }
+
+  // Returns null (allowed), {redirect: path, reason} or {block: true, reason}.
+  // Mirror of decideInstagramPath() in url_rules.dart.
+  function decide(path) {
+    var p = norm(path);
+    var tab = /^\/([^/]+)\/(reels|tagged)$/.exec(p);
+    if (tab && NOT_USERNAMES.indexOf(tab[1]) !== -1) tab = null;
+    if (p === '/reels' || p.indexOf('/reels/') === 0) {
+      if (cfg.blockReels) return { redirect: '/', reason: 'Reels are blocked' };
+      if (cfg.reelsExpired) return { block: true, reason: REELS_EXPIRED };
+    }
+    if (p === '/reel' || p.indexOf('/reel/') === 0) {
+      if (cfg.reelsExpired) return { block: true, reason: REELS_EXPIRED };
+      if (cfg.blockPosts) return { block: true, reason: 'Posts and reels are blocked' };
+    }
+    if (cfg.blockPosts && (p === '/p' || p.indexOf('/p/') === 0)) {
+      return { block: true, reason: 'Posts and reels are blocked' };
+    }
+    if (tab && (cfg.lockProfiles || (cfg.blockReels && tab[2] === 'reels'))) {
+      return { redirect: '/' + tab[1] + '/', reason: cfg.lockProfiles ? 'Posts and reels are blocked' : 'Reels are blocked' };
+    }
+    if (cfg.blockExplore && (p === '/explore' ||
+        (p.indexOf('/explore/') === 0 && p.indexOf('/explore/search') !== 0))) {
+      return { redirect: '/explore/search/', reason: "Explore is blocked. Here's Search" };
+    }
+    if (cfg.blockStories && (p === '/stories' || p.indexOf('/stories/') === 0)) {
+      return { redirect: cfg.blockFeed ? '/direct/inbox/' : '/', reason: 'Stories are blocked' };
+    }
+    if (cfg.blockFeed && p === '/') return { redirect: '/direct/inbox/', reason: '' };
     return null;
   }
 
   var lastRedirect = 0;
   function onRoute() {
-    var f = blockedFeature(location.pathname);
-    if (!f) return;
+    var d = decide(location.pathname);
+    if (!d) return;
     var now = Date.now();
     if (now - lastRedirect < 1000) return; // avoid loops
     lastRedirect = now;
-    notify('blocked', { feature: f, path: location.pathname });
-    location.replace(f === 'explore' ? searchPath : '/');
+    notify('blocked', { path: location.pathname, reason: d.reason });
+    if (d.redirect) location.replace(d.redirect);
+    else if (history.length > 1) history.back();
+    else location.replace(cfg.blockFeed ? '/direct/inbox/' : '/');
   }
 
   ['pushState', 'replaceState'].forEach(function (fn) {
@@ -106,14 +139,12 @@
       stop(); notify('open_external', url.href); return;
     }
 
-    // The Search tab links to Explore. When Explore is blocked, keep search
-    // but open the search-only page instead of the Explore grid.
-    if (cfg.blockExplore && a.matches((sel.exploreNav || []).join(',') || 'x-none')) {
-      stop(); location.assign(searchPath); return;
-    }
-
-    var f = /(^|\.)instagram\.com$/i.test(url.hostname) ? blockedFeature(url.pathname) : null;
-    if (f) { stop(); notify('blocked', { feature: f, path: url.pathname }); }
+    if (!/(^|\.)instagram\.com$/i.test(url.hostname)) return;
+    var d = decide(url.pathname);
+    if (!d) return;
+    stop();
+    notify('blocked', { path: url.pathname, reason: d.reason });
+    if (d.redirect) location.assign(d.redirect);
   }, true);
 
   // ----------------------------------------------------------------- sweep
@@ -163,13 +194,16 @@
     return false;
   }
 
+  // Ads (level 1+) and posts from people you don't follow (level 3+) get
+  // separate tags so each level hides only its own.
   function sweepPosts() {
     var posts = document.querySelectorAll(sel.feedPost || 'article');
-    var reelSel = sel.reelLink || 'a[href*="/reel/"]';
     for (var i = 0; i < posts.length; i++) {
       var a = posts[i];
-      if (a.querySelector(reelSel)) tag(a, 'reel');
-      if (leafWithText(a, sel.suggestedText).length) tag(a, 'suggested');
+      if (leafWithText(a, sel.adText).length) tag(a, 'ad');
+      if (leafWithText(a, sel.suggestedText).length || leafWithText(a, sel.followText).length) {
+        tag(a, 'suggested');
+      }
     }
   }
 
@@ -186,6 +220,56 @@
     }
   }
 
+  // ---- Messages Only: profiles without posts --------------------------------
+  // Hides the posts/reels grid and the tabs on every profile and shows
+  // PROFILE_NOTE in their place. Clicks on posts are blocked by decide().
+  var PROFILE_NOTE = 'This person’s shared posts and reels are blocked by AntiSocial';
+  var LOCK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/>' +
+    '<path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>';
+
+  function isProfilePage() {
+    var m = /^\/([A-Za-z0-9._]+)\/?$/.exec(location.pathname);
+    return !!m && NOT_USERNAMES.concat(['notifications']).indexOf(m[1]) === -1;
+  }
+
+  function sweepProfile() {
+    var h = document.documentElement;
+    var on = !!cfg.lockProfiles && isProfilePage();
+    h.classList.toggle('as-profile-locked', on);
+    var note = document.getElementById('as-profile-note');
+    if (!on) { if (note) note.remove(); return; }
+    var main = document.querySelector('main');
+    if (!main) return;
+    var header = main.querySelector('header');
+    // The grid: the outermost box around the first post tile that holds
+    // neither the profile header nor the followers link.
+    var tile = main.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+    var grid = null;
+    if (tile) {
+      grid = tile;
+      while (grid.parentElement && grid.parentElement !== main &&
+             !grid.parentElement.querySelector('header, a[href$="/followers/"]')) {
+        grid = grid.parentElement;
+      }
+      tag(grid, 'profile-grid');
+    }
+    var tabs = main.querySelector('[role="tablist"]');
+    if (tabs) tag(tabs, 'profile-tabs');
+    if (!note) {
+      note = document.createElement('div');
+      note.id = 'as-profile-note';
+      note.innerHTML = LOCK_ICON + '<div class="as-pn-text"></div>';
+      note.querySelector('.as-pn-text').textContent = PROFILE_NOTE;
+    }
+    var anchor = tabs || grid;
+    if (anchor) {
+      if (anchor.previousElementSibling !== note) anchor.insertAdjacentElement('beforebegin', note);
+    } else if (header && header.nextElementSibling !== note) {
+      header.insertAdjacentElement('afterend', note);
+    }
+  }
+
   var foundStories = false;
   function sweep() {
     if (!document.body) return;
@@ -194,6 +278,7 @@
     if (sweepStories(main)) foundStories = true;
     sweepPosts();
     sweepOpenApp();
+    sweepProfile();
   }
 
   // ------------------------------------------------------- observe + boot
@@ -208,7 +293,6 @@
     if (location.pathname !== '/') return;
     var missing = [];
     if (!document.querySelector((sel.reelsNav || []).join(',') || 'x-none')) missing.push('reelsNav');
-    if (!document.querySelector((sel.exploreNav || []).join(',') || 'x-none')) missing.push('exploreNav');
     if (!document.querySelector(sel.feedPost || 'article')) missing.push('feedPost');
     if (!foundStories) missing.push('storyTray');
     if (missing.length) notify('selector_missing', missing);

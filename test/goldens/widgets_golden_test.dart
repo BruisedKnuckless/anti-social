@@ -7,14 +7,11 @@
 import 'package:anti_social/ui/as_icons.dart';
 import 'package:anti_social/ui/theme/app_theme.dart';
 import 'package:anti_social/ui/theme/tokens.dart';
-import 'package:anti_social/ui/widgets/as_bottom_sheet.dart';
 import 'package:anti_social/ui/widgets/as_button.dart';
-import 'package:anti_social/ui/widgets/as_dialog.dart';
 import 'package:anti_social/ui/widgets/as_error_view.dart';
 import 'package:anti_social/ui/widgets/as_fab.dart';
 import 'package:anti_social/ui/widgets/as_progress_bar.dart';
 import 'package:anti_social/ui/widgets/as_snackbar.dart';
-import 'package:anti_social/ui/widgets/as_toggle_tile.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -37,22 +34,6 @@ class _Case {
 }
 
 final _cases = <_Case>[
-  _Case('toggle_tiles', const Size(390, 260), (context) {
-    final c = AsColors.of(context);
-    return Container(
-      color: c.surface,
-      child: const Column(mainAxisSize: MainAxisSize.min, children: [
-        AsToggleTile(
-          title: 'Block Reels',
-          subtitle: 'Hide the Reels tab and reels in your feed',
-          value: true,
-          onChanged: _noopBool,
-        ),
-        AsToggleTile(title: 'Block Stories', value: false, onChanged: _noopBool),
-        AsToggleTile(title: 'Disabled', value: true, onChanged: null),
-      ]),
-    );
-  }),
   _Case('buttons', const Size(390, 300), (_) {
     return const Padding(
       padding: EdgeInsets.all(AsSpacing.lg),
@@ -73,32 +54,6 @@ final _cases = <_Case>[
             expand: false,
             onPressed: null),
       ]),
-    );
-  }),
-  _Case('bottom_sheet', const Size(390, 320), (_) {
-    return const Align(
-      alignment: Alignment.bottomCenter,
-      child: AsBottomSheet(
-        title: 'Blocking',
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          AsToggleTile(title: 'Block Reels', value: true, onChanged: _noopBool),
-          AsToggleTile(
-              title: 'Block Explore', value: false, onChanged: _noopBool),
-        ]),
-      ),
-    );
-  }),
-  _Case('dialog', const Size(390, 400), (_) {
-    return const AsDialog(
-      title: 'Turn off Reels block?',
-      message: 'Take a breath. You can turn it off in 10 s.',
-      actions: [
-        AsButton(label: 'Keep blocking', onPressed: _noop),
-        AsButton(
-            label: 'Turn off (10)',
-            variant: AsButtonVariant.secondary,
-            onPressed: null),
-      ],
     );
   }),
   _Case('error_view', const Size(390, 420), (_) {
@@ -130,7 +85,6 @@ final _cases = <_Case>[
 ];
 
 void _noop() {}
-void _noopBool(bool _) {}
 
 void main() {
   setUpAll(() async {

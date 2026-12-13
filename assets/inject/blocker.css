@@ -1,14 +1,35 @@
 /*
- * Anti-Social blocker styles. Identical on iOS and Android.
- * Toggles are classes on <html> (as-block-*), so switching a feature on/off
- * is a class flip with no reload. blocker.js tags elements CSS can't target
+ * Anti-Social blocker styles (Android app).
+ * The blocking level sets classes on <html> (as-*), so changing the level is
+ * a class flip with no reload. blocker.js tags elements CSS can't target
  * with data-as-tag="…" tokens. Nav-link rules are generated from
  * selectors.json by script_builder.dart and appended below this file.
  */
 
+/* Ads (level 1+), people you don't follow (level 3+), stories (level 4). */
+html.as-hide-ads [data-as-tag~="ad"],
+html.as-hide-suggested [data-as-tag~="suggested"],
 html.as-block-stories [data-as-tag~="stories"],
-html.as-block-reels [data-as-tag~="reel"],
-html.as-block-suggested [data-as-tag~="suggested"],
 [data-as-tag~="openapp"] {
   display: none !important;
 }
+
+/* ---- Messages Only (level 4) ----------------------------------------- */
+/* Home tab: home opens the inbox at this level. */
+html.as-block-feed a[href="/"]:has(svg[aria-label="Home"]) { display: none !important; }
+/* Profiles: no grid, no tabs; a notice instead (#as-profile-note). */
+html.as-profile-locked [data-as-tag~="profile-grid"],
+html.as-profile-locked [data-as-tag~="profile-tabs"] { display: none !important; }
+#as-profile-note { display: none; }
+html.as-profile-locked #as-profile-note {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 48px 32px 64px;
+  text-align: center;
+  font: 15px/1.4 -apple-system, system-ui, Roboto, sans-serif;
+  color: inherit;
+}
+#as-profile-note svg { width: 44px; height: 44px; opacity: 0.85; }
+#as-profile-note .as-pn-text { max-width: 280px; opacity: 0.7; }
